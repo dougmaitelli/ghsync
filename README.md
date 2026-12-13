@@ -1,4 +1,6 @@
-<img src="assets/ghsync.png" width="80" height="80" alt="ghsync logo">
+<p align="center">
+  <img src="assets/ghsync.png" width="192" height="192" alt="ghsync logo">
+</p>
 
 # ghsync
 
