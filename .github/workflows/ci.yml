@@ -1,0 +1,102 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [master]
+  push:
+    branches: [master]
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      rust: ${{ steps.paths.outputs.rust == 'true' || github.ref_type == 'tag' || github.event_name == 'workflow_dispatch' }}
+    steps:
+      # On pushes the filter may need to fetch the previous commit from a private remote.
+      - uses: actions/checkout@v7
+        if: github.event_name == 'push'
+      - uses: dorny/paths-filter@v4
+        id: paths
+        if: github.ref_type != 'tag' && github.event_name != 'workflow_dispatch'
+        with:
+          base: ${{ github.event_name == 'push' && github.ref || '' }}
+          predicate-quantifier: every
+          filters: |
+            rust:
+              - '**'
+              - '!docs/**'
+              - '!screenshots/**'
+              - '!*.md'
+              - '!LICENSE'
+      - name: Require a version tag matching Cargo.toml
+        if: github.ref_type == 'tag' && github.event_name == 'push'
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 --locked | jq -er '.packages[] | select(.name == "ghsync") | .version')
+          # Cargo validates SemVer, including numeric prerelease identifiers. Release tags exclude build metadata.
+          if [[ "$TAG" != "v$version" || "$TAG" == *+* ]]; then
+            echo 'Expected vMAJOR.MINOR.PATCH (optionally -PRERELEASE), matching the ghsync package version.' >&2
+            exit 1
+          fi
+
+  lint:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Select stable Rust with formatting and lint components
+        run: |
+          rustup default stable
+          rustup component add rustfmt clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Check formatting
+        run: make fmt-check
+      - name: Clippy
+        run: make lint
+      - name: ShellCheck
+        run: shellcheck install.sh setup-hooks.sh .githooks/pre-push
+
+  test:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - run: make test
+
+  ci-result:
+    needs: [changes, lint, test]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require successful selected checks
+        env:
+          DETECTION: ${{ needs.changes.result }}
+          SELECTED: ${{ needs.changes.outputs.rust }}
+          LINT: ${{ needs.lint.result }}
+          TEST: ${{ needs.test.result }}
+        run: |
+          case "$DETECTION:$SELECTED:$LINT:$TEST" in
+            success:true:success:success|success:false:skipped:skipped) exit 0 ;;
+            *) exit 1 ;;
+          esac

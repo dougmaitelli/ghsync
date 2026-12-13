@@ -1,0 +1,2 @@
+# Use cs's formatting defaults without changing ghsync's Rust language edition.
+style_edition = "2021"

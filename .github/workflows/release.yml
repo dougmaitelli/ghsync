@@ -1,0 +1,118 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    if: ${{ !github.event.deleted }}
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/ci.yml
+
+  package:
+    needs: validate
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, target: x86_64-unknown-linux-gnu }
+          - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
+          - { runner: macos-15, target: aarch64-apple-darwin }
+          - { runner: macos-15-intel, target: x86_64-apple-darwin }
+          - { runner: windows-2025, target: x86_64-pc-windows-msvc }
+    runs-on: ${{ matrix.runner }}
+    env:
+      TARGET: ${{ matrix.target }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Select stable Rust and target
+        shell: bash
+        run: |
+          rustup default stable
+          rustup target add "$TARGET"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+      - name: Build native release binary
+        shell: bash
+        run: |
+          cargo build --locked --release --bin ghsync --target "$TARGET"
+          mkdir dist
+      - name: Archive Unix binary
+        if: runner.os != 'Windows'
+        run: tar -czf "dist/ghsync-$TAG-$TARGET.tar.gz" -C "target/$TARGET/release" ghsync
+      - name: Archive Windows binary
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Compress-Archive -LiteralPath "target/$env:TARGET/release/ghsync.exe" -DestinationPath "dist/ghsync-$env:TAG-$env:TARGET.zip"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: package-*
+          path: dist
+          merge-multiple: true
+      - name: Include installer and compute release checksums
+        working-directory: dist
+        run: |
+          cp ../install.sh .
+          sha256sum ghsync-* install.sh > SHA256SUMS
+      - name: Identify newest stable tag
+        id: release
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          latest=$(git tag --sort=-version:refname | awk '/^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/ && !seen++')
+          if [[ "$TAG" == "$latest" ]]; then echo latest=true; else echo latest=false; fi >> "$GITHUB_OUTPUT"
+      - uses: orhun/git-cliff-action@v4
+        id: cliff
+        env:
+          GITHUB_REPO: ${{ github.repository }}
+        with:
+          config: cliff.toml
+          args: --current --strip header
+      - name: Require the remote tag to still identify this build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          tagged=$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/$TAG" --jq .sha)
+          [[ "$tagged" == "$(git rev-parse HEAD)" ]]
+      - uses: softprops/action-gh-release@v3
+        with:
+          body_path: ${{ steps.cliff.outputs.changelog }}
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          make_latest: ${{ steps.release.outputs.latest }}
+          fail_on_unmatched_files: true
+          files: |
+            dist/ghsync-*.tar.gz
+            dist/ghsync-*.zip
+            dist/SHA256SUMS
+            dist/install.sh
