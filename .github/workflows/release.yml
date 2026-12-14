@@ -103,8 +103,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          tagged=$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/$TAG" --jq .sha)
-          [[ "$tagged" == "$(git rev-parse HEAD)" ]]
+          ref="refs/tags/$TAG"
+          remote_oid=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha)
+          [[ "$remote_oid" == "$(git rev-parse --verify "$ref")" ]]
+          [[ "$(git rev-parse --verify "$ref^{commit}")" == "$(git rev-parse HEAD)" ]]
       - uses: softprops/action-gh-release@v3
         with:
           body_path: ${{ steps.cliff.outputs.changelog }}
