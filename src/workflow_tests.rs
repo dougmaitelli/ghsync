@@ -111,6 +111,7 @@ struct Data {
     repos: BTreeMap<String, Value>,
     writes: Vec<(String, Value)>,
     funding: BTreeMap<String, Funding>,
+    labels: BTreeMap<String, Vec<Value>>,
     resource_writes: Vec<String>,
     fail: Option<String>,
 }
@@ -167,6 +168,29 @@ impl Data {
         if method == "GET" && resource == "branches" {
             return (200, json!([]));
         }
+        if resource == "labels" || resource.starts_with("labels/") {
+            let labels = self.labels.entry(repo.to_owned()).or_default();
+            return match (method, resource.strip_prefix("labels/")) {
+                ("GET", None) => (200, json!(labels)),
+                ("GET", Some(name)) => labels
+                    .iter()
+                    .find(|v| v["name"] == name)
+                    .map_or((404, json!({})), |v| (200, v.clone())),
+                ("POST", None) => {
+                    if !payload["color"].is_string() {
+                        return (422, json!({"message":"color required"}));
+                    }
+                    let mut v =
+                        json!({"id":labels.len()+1, "description":null, "archived_at":null});
+                    v.as_object_mut()
+                        .unwrap()
+                        .extend(payload.as_object().unwrap().clone());
+                    labels.push(v.clone());
+                    (201, v)
+                }
+                _ => (405, json!({})),
+            };
+        }
         self.funding
             .entry(repo.into())
             .or_default()
@@ -190,6 +214,7 @@ impl Server {
             repos,
             writes: vec![],
             funding: BTreeMap::new(),
+            labels: BTreeMap::new(),
             resource_writes: vec![],
             fail: None,
         }));
@@ -548,8 +573,88 @@ fn explicit_automation_approval_cannot_bypass_a_failed_direct_change() -> Result
 }
 
 #[test]
+fn labels_apply_requires_direct_approval_and_preserves_other_labels() -> Result<()> {
+    let server = Server::start(&["acme/one", "acme/two"]);
+    let local = json!({"id":1,"name":"local","color":"abcdef","description":"Maintainer-owned","archived_at":null});
+    server
+        .data
+        .lock()
+        .unwrap()
+        .labels
+        .insert("acme/one".into(), vec![local.clone()]);
+    let policy = tempfile::NamedTempFile::new()?;
+    fs::write(policy.path(), "version: 1\nstandard: {labels: {triage: {}}}\ntargets: [acme/one, acme/two]\nexceptions:\n  acme/two: {reason: Local workflow, ignore: [labels.triage]}\n")?;
+    assert_eq!(
+        server.command("plan", policy.path(), &["--check"], false, |_| panic!(
+            "plan prompted"
+        ))?,
+        2
+    );
+    assert!(server
+        .command("apply", policy.path(), &[], true, |_| Ok(false))
+        .is_err());
+    assert!(server.data.lock().unwrap().resource_writes.is_empty());
+    let mut prompts = Vec::new();
+    assert_eq!(
+        server.command("apply", policy.path(), &[], true, |q| {
+            prompts.push(q.to_owned());
+            Ok(true)
+        })?,
+        0
+    );
+    assert_eq!(prompts, ["Apply these direct changes?"]);
+    assert_eq!(
+        server.command("plan", policy.path(), &["--check"], false, |_| panic!(
+            "plan prompted"
+        ))?,
+        0
+    );
+    assert_eq!(
+        server.command("apply", policy.path(), &[], true, |_| panic!(
+            "converged apply prompted"
+        ))?,
+        0
+    );
+    let data = server.data.lock().unwrap();
+    assert_eq!(data.resource_writes, ["POST /repos/acme/one/labels"]);
+    assert_eq!(data.labels["acme/one"][0], local);
+    assert_eq!(data.labels["acme/one"][1]["name"], "triage");
+    Ok(())
+}
+
+#[test]
+fn archived_label_on_last_target_blocks_all_direct_changes() -> Result<()> {
+    let server = Server::start(&["acme/one", "acme/two"]);
+    server.data.lock().unwrap().labels.insert(
+        "acme/two".into(),
+        vec![json!({"id":3,"name":"TriAge","archived_at":"2025-11-04T12:00:00Z"})],
+    );
+    let file = tempfile::NamedTempFile::new()?;
+    fs::write(file.path(), "version: 1\nstandard: {features: {issues: true}, labels: {triage: {}}}\ntargets: [acme/one, acme/two]\n")?;
+    for (cmd, flag) in [("plan", "--check"), ("apply", "--yes")] {
+        assert_eq!(
+            server.command(cmd, file.path(), &[flag], false, |_| panic!(
+                "unexpected prompt"
+            ))?,
+            1
+        );
+    }
+    let data = server.data.lock().unwrap();
+    assert!(data.writes.is_empty());
+    assert!(data.resource_writes.is_empty());
+    Ok(())
+}
+
+#[test]
 fn capture_is_portable_and_canary_converges() {
     let server = Server::start(&["acme/source", "acme/two"]);
+    server.data.lock().unwrap().labels.insert(
+        "acme/source".into(),
+        vec![
+            json!({"id":17,"name":"good first issue","color":"7057ff","description":null,"archived_at":null}),
+            json!({"id":18,"name":"retired","color":"cccccc","description":null,"archived_at":"2025-11-04T12:00:00Z"}),
+        ],
+    );
     let dir = tempfile::tempdir().unwrap();
     let output = dir.path().join("captured.yaml");
     let path = output.to_str().unwrap();
@@ -569,6 +674,10 @@ fn capture_is_portable_and_canary_converges() {
     assert!(before.starts_with(b"version: 1\n"));
     let captured: Value = serde_yaml::from_slice(&before).unwrap();
     assert!(captured.get("source").is_none());
+    assert_eq!(
+        captured["standard"]["labels"],
+        json!({"good first issue":{"color":"7057ff","description":""}})
+    );
     assert!(Cli::try_parse_from(["ghsync", "capture", "--out", path]).is_err());
     assert!(invoke(&["ghsync", "capture", "acme/source", "--out", path]).is_err());
     assert_eq!(fs::read(&output).unwrap(), before);

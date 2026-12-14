@@ -1,6 +1,6 @@
 use crate::{
     api::Api,
-    branches, funding,
+    branches, funding, labels,
     policy::Policy,
     report::{Diff, RepoReport, Row, Status},
     settings,
@@ -59,6 +59,11 @@ pub fn capture(api: &Api, repo: &str) -> Result<(String, Vec<String>)> {
     let mut standard = settings::capture(&meta)?;
     let mut warnings = Vec::new();
     if let Some(v) =
+        labels::capture(api, repo, &mut warnings).context("capture repository labels")?
+    {
+        standard["labels"] = v;
+    }
+    if let Some(v) =
         branches::capture(api, repo, &meta, &mut warnings).context("capture branch protection")?
     {
         standard["branches"] = v;
@@ -79,6 +84,7 @@ struct Inspection {
     meta: Value,
     patch: Map<String, Value>,
     branches: Option<branches::Plan>,
+    labels: Option<labels::Plan>,
     funding: Option<funding::Plan>,
     report: RepoReport,
 }
@@ -102,6 +108,7 @@ fn inspect_direct(api: &Api, target: &Target) -> Inspection {
     let mut patch = Map::new();
     let mut meta = Value::Null;
     let mut branches = None;
+    let mut labels = None;
     match metadata(api, repo) {
         Err(e) => rows.push(Row::blocker("repository", format!("{e:#}"))),
         Ok(v) => {
@@ -131,6 +138,9 @@ fn inspect_direct(api: &Api, target: &Target) -> Inspection {
                     )),
                 }
             }
+            if let Some(desired) = target.desired.get("labels") {
+                labels = collect(&mut rows, "labels", labels::plan(api, repo, desired));
+            }
             if let Some(desired) = target.desired.get("branches") {
                 branches = collect(
                     &mut rows,
@@ -145,6 +155,7 @@ fn inspect_direct(api: &Api, target: &Target) -> Inspection {
         meta,
         patch,
         branches,
+        labels,
         funding: None,
         report: RepoReport {
             repo: repo.clone(),
@@ -180,6 +191,7 @@ fn inspect(api: &Api, target: &Target) -> Inspection {
 impl Inspection {
     fn direct_writes(&self) -> bool {
         !self.patch.is_empty()
+            || self.labels.as_ref().is_some_and(labels::Plan::needs_write)
             || self
                 .branches
                 .as_ref()
@@ -223,6 +235,9 @@ impl Inspection {
                 plan,
             )
             .context("update branch protection")?;
+        }
+        if let Some(plan) = self.labels.as_ref().filter(|p| p.needs_write()) {
+            labels::apply(api, &target.repo, plan).context("sync repository labels")?;
         }
         Ok(())
     }
@@ -283,6 +298,7 @@ impl Fleet {
                 || !state.same_repository(&fresh.meta)
                 || fresh.patch != state.patch
                 || fresh.branches != state.branches
+                || fresh.labels != state.labels
             {
                 state.replace_direct(fresh);
                 state.fail(

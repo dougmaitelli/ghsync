@@ -2,6 +2,7 @@ mod api;
 mod branches;
 mod engine;
 mod funding;
+mod labels;
 mod persist;
 mod policy;
 mod report;

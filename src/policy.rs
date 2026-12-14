@@ -1,3 +1,4 @@
+use std::borrow::Borrow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{bail, ensure, Context, Result};
@@ -98,6 +99,7 @@ const FEATURES: &[&str] = &[
     "discussions",
     "pullRequestCreationPolicy",
 ];
+const LABEL_FIELDS: &[&str] = &["color", "description"];
 const METHODS: &[&str] = &["squash", "rebase", "mergeCommit"];
 const MERGE: &[&str] = &["squash", "rebase", "mergeCommit", "deleteBranchAfterMerge"];
 const BRANCH: &[&str] = &[
@@ -194,10 +196,67 @@ fn valid_selector(s: &str) -> bool {
                 .all(|c| c > 32 && c != 127 && !b"~^:?*[\\".contains(&c)))
 }
 
+pub(crate) fn label_field(name: &str) -> String {
+    format!(
+        "labels[{}]",
+        serde_json::to_string(name).expect("a string is always JSON serializable")
+    )
+}
+
+fn display_path<S: Borrow<str>>(path: &[S]) -> String {
+    if let [section, label, tail @ ..] = path
+        && section.borrow() == "labels"
+    {
+        let mut field = label_field(label.borrow());
+        for key in tail {
+            field.push('.');
+            field.push_str(key.borrow());
+        }
+        field
+    } else {
+        path.join(".")
+    }
+}
+
+fn validate_label_name(label: &str) -> Result<()> {
+    ensure!(
+        !label.trim().is_empty()
+            && label.chars().count() <= 50
+            && !label.contains(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')),
+        "label name {label:?} must be nonblank, at most 50 characters, and contain no control characters or line separators"
+    );
+    Ok(())
+}
+
 fn schema(path: &[&str], v: &Value) -> Result<()> {
-    let name = || path.join(".");
+    let name = || display_path(path);
     let keys: &[&str] = match path {
-        [] => &["features", "merge", "branches", "funding"],
+        [] => &["features", "merge", "branches", "funding", "labels"],
+        ["labels"] => {
+            for (label, fields) in object(v, "labels")? {
+                validate_label_name(label)?;
+                schema(&["labels", label], fields)?;
+            }
+            return Ok(());
+        }
+        ["labels", _] => LABEL_FIELDS,
+        ["labels", _, "color"] => {
+            ensure!(
+                v.as_str()
+                    .is_some_and(|s| s.len() == 6 && s.bytes().all(|b| b.is_ascii_hexdigit())),
+                "{} must be six hexadecimal digits without #",
+                name()
+            );
+            return Ok(());
+        }
+        ["labels", _, "description"] => {
+            ensure!(
+                v.as_str().is_some_and(|s| s.chars().count() <= 100),
+                "{} must be a string of at most 100 characters",
+                name()
+            );
+            return Ok(());
+        }
         ["features"] => FEATURES,
         ["merge"] => MERGE,
         ["branches"] => {
@@ -257,6 +316,15 @@ fn schema(path: &[&str], v: &Value) -> Result<()> {
 }
 
 fn combination(v: &Value) -> Result<()> {
+    if let Some(labels) = v["labels"].as_object() {
+        let mut seen = BTreeSet::new();
+        for label in labels.keys() {
+            ensure!(
+                seen.insert(label.to_lowercase()),
+                "duplicate label {label:?}"
+            );
+        }
+    }
     ensure!(
         !METHODS.iter().all(|k| v["merge"][*k] == false),
         "at least one merge method must be enabled"
@@ -267,6 +335,42 @@ fn combination(v: &Value) -> Result<()> {
 // Sections and leaves use dotted paths. Branch selectors are literal names,
 // not dotted object hierarchies. Prefer an existing selector (longest first).
 fn field_path(raw: &str, standard: &Value) -> Result<Path> {
+    if let Some(rest) = raw.strip_prefix("labels[") {
+        ensure!(
+            rest.starts_with('"'),
+            "expected JSON-quoted label in {raw:?}"
+        );
+        let mut tokens = serde_json::Deserializer::from_str(rest).into_iter::<String>();
+        let label = tokens
+            .next()
+            .context("missing label")?
+            .context("invalid JSON label name")?;
+        validate_label_name(&label)?;
+        let mut path = vec!["labels".into(), label];
+        let suffix = rest[tokens.byte_offset()..]
+            .strip_prefix(']')
+            .with_context(|| format!("expected ] after label name in {raw:?}"))?;
+        if !suffix.is_empty() {
+            let field = suffix
+                .strip_prefix('.')
+                .filter(|f| LABEL_FIELDS.contains(f))
+                .with_context(|| format!("unknown label field in {raw:?}"))?;
+            path.push(field.into());
+        }
+        return Ok(path);
+    }
+    if let Some(rest) = raw.strip_prefix("labels.") {
+        let (label, field) = rest
+            .rsplit_once('.')
+            .filter(|(_, f)| LABEL_FIELDS.contains(f))
+            .map_or((rest, None), |(name, f)| (name, Some(f)));
+        validate_label_name(label)?;
+        let mut path = vec!["labels".into(), label.into()];
+        if let Some(field) = field {
+            path.push(field.into());
+        }
+        return Ok(path);
+    }
     let Some(rest) = raw.strip_prefix("branches.") else {
         return Ok(raw.split('.').map(str::to_owned).collect());
     };
@@ -303,6 +407,36 @@ fn field_path(raw: &str, standard: &Value) -> Result<Path> {
         path.extend(r.split('.').map(str::to_owned));
     }
     Ok(path)
+}
+
+// Resolve legacy paths only when no literal label could change their meaning.
+// Include names introduced by sibling sets, independent of declaration order.
+fn validate_legacy_label_path(
+    raw: &str,
+    path: &[String],
+    labels: &Value,
+    set_names: &BTreeSet<&str>,
+) -> Result<()> {
+    let Some(rest) = raw.strip_prefix("labels.") else {
+        return Ok(());
+    };
+    let known = |s: &str| labels.get(s).is_some() || set_names.contains(s);
+    if path.len() == 3 {
+        ensure!(
+            !known(rest),
+            "ambiguous label path {raw:?}: use {} or {}",
+            label_field(rest),
+            display_path(path)
+        );
+    } else {
+        // A misspelt attribute of a known label must not create a new label.
+        ensure!(
+            labels.get(rest).is_some() || !rest.match_indices('.').any(|(i, _)| known(&rest[..i])),
+            "unknown label field in {raw:?}; use {} for a literal label",
+            label_field(rest)
+        );
+    }
+    Ok(())
 }
 
 fn get<'a>(mut v: &'a Value, path: &[String]) -> Option<&'a Value> {
@@ -374,23 +508,37 @@ impl Policy {
                     set: vec![],
                     ignore: vec![],
                 };
-                if let Some(v) = m.get("set") {
-                    for (raw, value) in object(v, "set")? {
-                        let path = field_path(raw, standard)?;
-                        // Validate an isolated patch before inserting it into a real tree.
-                        let mut patch = json!({});
-                        put(&mut patch, &path, value.clone());
-                        schema(&[], &patch)
-                            .with_context(|| format!("invalid set {raw} for {repo}"))?;
-                        ex.set.push((path, value.clone()));
+                let set = m.get("set").map(|v| object(v, "set")).transpose()?;
+                if let Some(set) = set {
+                    for (raw, value) in set {
+                        ex.set.push((field_path(raw, standard)?, value.clone()));
                     }
+                }
+                let set_names: BTreeSet<_> = ex
+                    .set
+                    .iter()
+                    .filter_map(|(p, _)| match p.as_slice() {
+                        [section, name, ..] if section == "labels" => Some(name.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                for (raw, (path, value)) in set.into_iter().flat_map(|m| m.keys()).zip(&ex.set) {
+                    validate_legacy_label_path(raw, path, &standard["labels"], &set_names)?;
+                    // Validate an isolated patch before inserting it into a real tree.
+                    let mut patch = json!({});
+                    put(&mut patch, path, value.clone());
+                    schema(&[], &patch).with_context(|| {
+                        format!("invalid set {} for {repo}", display_path(path))
+                    })?;
                 }
                 if let Some(v) = m.get("ignore") {
                     for raw in strings(v, "ignore")? {
                         let path = field_path(raw, standard)?;
+                        validate_legacy_label_path(raw, &path, &standard["labels"], &set_names)?;
                         ensure!(
                             get(standard, &path).is_some(),
-                            "ignored path {raw} not managed in standard"
+                            "ignored path {} not managed in standard",
+                            display_path(&path)
                         );
                         ex.ignore.push(path);
                     }
@@ -407,8 +555,8 @@ impl Policy {
                     ensure!(
                         !pair[1].starts_with(pair[0]),
                         "overlapping exception paths for {repo}: {} and {}",
-                        pair[0].join("."),
-                        pair[1].join(".")
+                        display_path(pair[0]),
+                        display_path(pair[1])
                     );
                 }
                 ensure!(
@@ -464,7 +612,7 @@ impl Policy {
             for p in &ex.ignore {
                 rows.push(
                     Row::new(
-                        p.join("."),
+                        display_path(p),
                         Value::Null,
                         get(&v, p).cloned().unwrap_or_default(),
                         Status::Exempt,
@@ -474,7 +622,13 @@ impl Policy {
                 remove(&mut v, p);
             }
         }
-        prune(&mut v);
+        // A label's empty mapping manages its existence, unlike other empty sections.
+        v.as_object_mut().unwrap().retain(|section, value| {
+            if section != "labels" {
+                prune(value);
+            }
+            !value.as_object().is_some_and(Map::is_empty)
+        });
         combination(&v)?;
         Ok((v, rows))
     }
@@ -616,6 +770,186 @@ mod tests {
         }
         assert!(parse("{}", "targets: [acme/a, Acme/A]").is_err());
         assert!(parse("{}", "exceptions:\n  acme/a: {reason: A, set: {features.wiki: true}}\n  Acme/A: {reason: B, set: {features.wiki: false}}").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn label_exceptions_preserve_presence_and_resolve_literal_dotted_names() -> Result<()> {
+        let standard = json!({"labels": {
+            "kind: UI/v1.2": {"color": "ABCDEF"},
+            "release": {"color": "123abc"},
+            "release.color": {"description": "old"},
+            "triage": {}
+        }});
+        let extra = r#"
+exceptions:
+  org/one:
+    reason: Team choices
+    ignore: ["labels.kind: UI/v1.2.color", labels.triage]
+    set:
+      'labels["release.color"]': {}
+      'labels["release"].color': bbccdd
+      labels.new.v2.description: ""
+  org/two:
+    reason: Team owns labels
+    ignore: [labels]
+"#;
+        let p = parse(&standard.to_string(), extra)?;
+        assert_eq!(p.effective("org/base")?.0, standard);
+        let (desired, exempt) = p.effective("org/one")?;
+        assert_eq!(
+            desired,
+            json!({"labels": {"kind: UI/v1.2": {}, "release": {"color": "bbccdd"},
+                              "release.color": {}, "new.v2": {"description": ""}}})
+        );
+        assert_eq!(exempt[0].field, r#"labels["kind: UI/v1.2"].color"#);
+        assert_eq!(exempt[1].field, r#"labels["triage"]"#);
+        assert_eq!(p.effective("org/two")?.0, json!({}));
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_exception_cannot_retarget_when_a_literal_label_is_added() -> Result<()> {
+        let original = json!({"labels": {"release": {"color": "123abc"}}});
+        let mut collision = original.clone();
+        collision["labels"]["release.color"] = json!({});
+        for action in [
+            "ignore: [labels.release.color]",
+            "set: {labels.release.color: abcdef}",
+        ] {
+            let extra = format!("exceptions:\n  org/repo:\n    reason: Override\n    {action}");
+            parse(&original.to_string(), &extra)?;
+            let error = parse(&collision.to_string(), &extra)
+                .err()
+                .context("accepted ambiguity")?;
+            assert!(error.to_string().contains("ambiguous label path"));
+        }
+        for action in [
+            r#"set: {'labels["release.color"]': {}, labels.release.color: abcdef}"#,
+            "set: {labels.release.color.description: local}\n    ignore: [labels.release.color]",
+        ] {
+            let extra = format!("exceptions:\n  org/repo:\n    reason: Override\n    {action}");
+            let error = parse(&original.to_string(), &extra)
+                .err()
+                .context("ignored sibling set")?;
+            assert!(error.to_string().contains("ambiguous label path"));
+        }
+        let extra = r#"
+exceptions:
+  org/repo:
+    reason: Both are intentional
+    ignore: ['labels["release"].color', 'labels["release.color"]']
+"#;
+        let (desired, rows) = parse(&collision.to_string(), extra)?.effective("org/repo")?;
+        assert_eq!(desired, json!({"labels": {"release": {}}}));
+        assert_eq!(rows[0].field, r#"labels["release"].color"#);
+        assert_eq!(rows[1].field, r#"labels["release.color"]"#);
+
+        let extra = r#"exceptions:
+  org/repo:
+    reason: Conflict
+    set: {'labels["release.color"].description': text}
+    ignore: ['labels["release.color"]']"#;
+        let error = parse(&collision.to_string(), extra)
+            .err()
+            .context("accepted overlapping set and ignore")?;
+        assert!(error
+            .to_string()
+            .contains(r#"labels["release.color"] and labels["release.color"].description"#));
+        Ok(())
+    }
+
+    #[test]
+    fn bracket_paths_decode_json_names_and_reject_other_syntax() -> Result<()> {
+        let name = "quote\"]\\猫";
+        let standard = json!({"labels": {(name): {"description": "managed"}}});
+        let path = r#"labels["quote\"]\\\u732b"].description"#;
+        let with_exception = |action: Value| {
+            parse(
+                &standard.to_string(),
+                &format!("exceptions: {}", json!({"org/repo": action})),
+            )
+        };
+        let (desired, rows) =
+            with_exception(json!({"reason": "Owned", "ignore": [path]}))?.effective("org/repo")?;
+        assert_eq!(desired["labels"][name], json!({}));
+        assert_eq!(rows[0].field, r#"labels["quote\"]\\猫"].description"#);
+        let (desired, _) = with_exception(json!({"reason": "Defined", "set": {(path): "new"}}))?
+            .effective("org/repo")?;
+        assert_eq!(desired["labels"][name]["description"], "new");
+        for bad in [
+            "labels[name]",
+            "labels['name']",
+            r#"labels["name""#,
+            r#"labels["bad\q"]"#,
+            r#"labels["name"x]"#,
+            r#"labels["name"]tail"#,
+            r#"labels["name"].colour"#,
+            r#"labels["name"].color.more"#,
+            r#"labels["name"]."#,
+        ] {
+            assert!(
+                with_exception(json!({"reason": "Bad", "set": {(bad): {}}})).is_err(),
+                "{bad}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_control_characters_and_line_separators_in_label_names() {
+        for c in [
+            '\n', '\r', '\t', '\x1b', '\x7f', '\u{85}', '\u{2028}', '\u{2029}',
+        ] {
+            // Escape for YAML too: otherwise its parser can normalize line breaks.
+            let quoted = format!(r#""bad\u{:04x}name""#, c as u32);
+            assert!(parse(&format!("{{labels: {{{quoted}: {{}}}}}}"), "").is_err());
+            let path = format!("labels[{quoted}]");
+            let extra = format!(
+                "exceptions:\n  org/repo:\n    reason: Bad\n    set:\n      '{path}': {{}}"
+            );
+            assert!(parse("{}", &extra).is_err());
+        }
+    }
+
+    #[test]
+    fn validates_label_metadata_names_and_collisions() -> Result<()> {
+        let longest = "é".repeat(50);
+        let description = "界".repeat(100);
+        let valid =
+            json!({"labels": {(&longest): {"description": description, "color": "Aa01fF"}}});
+        assert_eq!(
+            parse(&valid.to_string(), "")?.effective("org/repo")?.0,
+            valid
+        );
+        for labels in [
+            json!({"  ": {}}),
+            json!({(format!("{longest}x")): {}}),
+            json!({"Aa": {}, "aa": {}}),
+            json!({"a": []}),
+            json!({"a": {"colour": "ffffff"}}),
+            json!({"a": {"color": "#ffffff"}}),
+            json!({"a": {"color": "abc"}}),
+            json!({"a": {"color": "12345g"}}),
+            json!({"a": {"color": 123456}}),
+            json!({"a": {"description": false}}),
+            json!({"a": {"description": format!("{description}x")}}),
+        ] {
+            assert!(
+                parse(&json!({"labels": labels}).to_string(), "").is_err(),
+                "{labels}"
+            );
+        }
+        for set in [
+            "{labels.ö: {}}",
+            "{labels.Ö.colour: {}}",
+            "{labels.new.description: false}",
+            "{labels.a.description: one, labels.A.color: aabbcc}",
+            "{labels.Ö: {}, labels.Ö.color: abcdef}",
+        ] {
+            let extra = format!("exceptions:\n  org/repo:\n    reason: Local\n    set: {set}");
+            assert!(parse("{labels: {Ö: {}}}", &extra).is_err(), "{set}");
+        }
         Ok(())
     }
 

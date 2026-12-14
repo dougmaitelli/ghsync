@@ -2,7 +2,10 @@ use crate::style;
 use clap::builder::styling::Style;
 use serde::Serialize;
 use serde_json::Value;
-use std::io::{self, Write};
+use std::{
+    fmt,
+    io::{self, Write},
+};
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -130,6 +133,29 @@ pub fn print_to<'a>(
     Ok(())
 }
 
+// Escape untrusted display data, not the styles the renderer adds around it.
+struct SingleLine<'a, T: ?Sized>(&'a T);
+
+impl<T: fmt::Display + ?Sized> fmt::Display for SingleLine<'_, T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        struct Escaped<'a, 'b>(&'a mut fmt::Formatter<'b>);
+        impl fmt::Write for Escaped<'_, '_> {
+            fn write_str(&mut self, mut s: &str) -> fmt::Result {
+                while let Some(i) =
+                    s.find(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+                {
+                    self.0.write_str(&s[..i])?;
+                    let c = s[i..].chars().next().unwrap();
+                    write!(self.0, "{}", c.escape_debug())?;
+                    s = &s[i + c.len_utf8()..];
+                }
+                self.0.write_str(s)
+            }
+        }
+        fmt::write(&mut Escaped(f), format_args!("{}", self.0))
+    }
+}
+
 pub fn print_repo<'a>(
     mut w: impl Write,
     repo: &str,
@@ -147,20 +173,20 @@ pub fn print_repo<'a>(
             w,
             "  {style}{:10}{style:#} {}",
             row.status.label(),
-            row.field
+            SingleLine(&row.field)
         )?;
         if !row.current.is_null() || !row.desired.is_null() {
             write!(
                 w,
                 ": {old}{}{old:#} -> {new}{}{new:#}",
-                row.current,
-                row.desired,
+                SingleLine(&row.current),
+                SingleLine(&row.desired),
                 old = style::OLD,
                 new = style::SUCCESS
             )?;
         }
         if let Some(note) = &row.note {
-            write!(w, " ({note})")?;
+            write!(w, " ({})", SingleLine(note))?;
         }
         writeln!(w)?;
     }
@@ -179,6 +205,30 @@ pub fn print<'a>(reports: impl Iterator<Item = &'a RepoReport>, json: bool) -> a
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn untrusted_fields_values_and_notes_cannot_add_terminal_rows() -> anyhow::Result<()> {
+        let row = Row::new(
+            "labels.one\nforged\rname",
+            Value::Null,
+            json!("new\u{2028}line"),
+            Status::Change,
+        )
+        .note("note\u{1b}[2K\u{85}next");
+        let mut output = Vec::new();
+        print_repo(
+            anstream::AutoStream::never(&mut output),
+            "org/repo",
+            None,
+            [&row],
+        )?;
+        let text = String::from_utf8(output)?;
+        assert_eq!(text.lines().count(), 2);
+        assert!(text.contains(r"labels.one\nforged\rname"));
+        assert!(text.contains(r"new\u{2028}line"));
+        assert!(text.contains(r"note\u{1b}[2K\u{85}next"));
+        Ok(())
+    }
 
     #[test]
     fn mixed_and_clean_reports_show_only_actionable_rows() -> anyhow::Result<()> {

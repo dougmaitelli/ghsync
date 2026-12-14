@@ -54,6 +54,9 @@ standard:
     projects: false
     wiki: false
     discussions: false
+  labels:
+    bug: {color: "d73a4a", description: "Something isn't working"}
+    needs triage: {}
   merge:
     squash: true
     rebase: false
@@ -85,6 +88,8 @@ exceptions:
 
 - **Omit** a field to leave it unmanaged. Explicit `false` enforces off. Removing the `branches` or `funding` section does not delete anything. Unknown keys, duplicate YAML keys, nulls, and overlapping exception paths are errors.
 - **`set`** replaces a value for one repository. **`ignore`** exempts a managed field or subtree. Each exception needs a reason. Repository matching is case-insensitive; selectors and setting names are case-sensitive. No globs or organization-wide discovery.
+- **`labels`** ensures the named repository labels exist and are active. `{}` manages only presence: a new label gets neutral gray (`ededed`), and an existing label keeps its color. Optionally manage `color` (six hex digits, no `#`) or `description` (`""` clears it). Names match case-insensitively and cannot contain control characters. Capture warns and skips archived labels. An archived target label with a required name blocks apply; ghsync never unarchives, deletes, or assigns labels.
+- **Label exceptions** use the paths shown in the preview. For example, `ignore: ['labels["release.color"]']` exempts the literal label `release.color`, while `ignore: ['labels["release"].color']` exempts only the color of `release`. Simple dotted paths such as `labels.bug` still work when unambiguous.
 - **`@default`** follows the target's current default branch. Use a literal name to manage an existing named branch. `requiredStatusChecks.contexts` owns that list; supply actual check names for the target. Missing or incorrectly named checks can prevent merges. Review reductions before applying. Organization rulesets are not copied or modified.
 - **`funding.file`** manages provider values in `.github/FUNDING.yml` via PRs. Use a single account or project for external platforms, up to four `custom` HTTP(S) URLs, and up to four developers plus one organization for `github`. Review and merge the proposal, then audit again. If someone edits a generated proposal, ghsync refuses to replace it. This does not configure a GitHub Sponsors account or guarantee the Sponsor button is enabled.
 
