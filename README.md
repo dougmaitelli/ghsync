@@ -6,6 +6,8 @@
 
 Capture a GitHub.com repository's settings as a versioned YAML policy. Audit other repositories against it, review field-level changes, and apply only the fields you chose to manage. No daemon, database, or local repository clones.
 
+[![ghsync captures a policy from a reference repository, previews and applies changes to two targets, then checks for drift](./assets/demo.gif)](./assets/demo.gif)
+
 ## Installation
 
 On macOS or Linux (glibc), install the latest stable release without Rust or `sudo`:

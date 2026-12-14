@@ -247,6 +247,32 @@ impl Server {
 
 const POLICY: &str = "version: 1\ntargets: [acme/one, acme/two]\nstandard:\n  features: {issues: true, wiki: true}\n  merge: {rebase: false}\nexceptions:\n  acme/two:\n    reason: Maintainers use rebase and no wiki\n    set: {merge.rebase: true}\n    ignore: [features.wiki]\n";
 
+// Keep one loopback fleet alive across the commands typed by VHS.
+#[test]
+#[ignore = "interactive recording; run ./generateDemo.sh"]
+fn demo() -> Result<()> {
+    let server = Server::start(&["acme/reference", "acme/api", "acme/sdk"]);
+    let mut data = server.data.lock().unwrap();
+    let reference = data.repos.get_mut("acme/reference").unwrap();
+    reference["has_issues"] = json!(true);
+    reference["delete_branch_on_merge"] = json!(true);
+    data.repos.get_mut("acme/sdk").unwrap()["has_issues"] = json!(true);
+    drop(data);
+
+    print!("\x1b[2J\x1b[H");
+    let mut line = String::new();
+    loop {
+        print!("\x1b[35m>\x1b[0m ");
+        io::stdout().flush()?;
+        line.clear();
+        if io::stdin().read_line(&mut line)? == 0 {
+            return Ok(());
+        }
+        let cli = Cli::try_parse_from(line.split_whitespace())?;
+        assert_eq!(run(cli, || Ok(server.api()), true, confirm)?, 0);
+    }
+}
+
 #[test]
 fn two_repo_apply_preserves_unmanaged_and_second_apply_is_read_only() {
     let server = Server::start(&["acme/one", "acme/two"]);
