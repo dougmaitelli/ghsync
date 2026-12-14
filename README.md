@@ -11,10 +11,10 @@ Capture a GitHub.com repository's settings as a versioned YAML policy. Audit oth
 On macOS or Linux (glibc), install the latest stable release without Rust or `sudo`:
 
 ```sh
-curl -fsSL https://github.com/dougmaitelli/ghsync/releases/latest/download/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/dougmaitelli/ghsync/master/install.sh | bash
 ```
 
-The installer checks the archive's SHA-256 checksum and installs `ghsync` in `~/.local/bin`. Add that directory to `PATH` if needed, then run `ghsync --version`. On Windows x86-64, download the ZIP from [GitHub Releases](https://github.com/dougmaitelli/ghsync/releases).
+The installer downloads the binary for your platform into `~/.local/bin`. Add that directory to `PATH` if needed, then run `ghsync --version`. On Windows x86-64, download `ghsync-x86_64-windows.exe` from [GitHub Releases](https://github.com/dougmaitelli/ghsync/releases).
 
 ## Quick start
 

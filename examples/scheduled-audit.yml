@@ -25,12 +25,9 @@ jobs:
           TAG: ${{ vars.GHSYNC_VERSION }}
         run: |
           : "${RELEASE_REPO:?set GHSYNC_RELEASE_REPO}" "${TAG:?set GHSYNC_VERSION}"
-          cd "$(mktemp -d)"
-          archive="ghsync-$TAG-x86_64-unknown-linux-gnu.tar.gz"
-          gh release download "$TAG" --repo "$RELEASE_REPO" --pattern "$archive" --pattern SHA256SUMS
-          awk -v file="$archive" '$2 == file {print}' SHA256SUMS | sha256sum --check --strict -
           mkdir "$RUNNER_TEMP/ghsync-bin"
-          tar -xzf "$archive" -C "$RUNNER_TEMP/ghsync-bin" ghsync
+          gh release download "$TAG" --repo "$RELEASE_REPO" --pattern ghsync-x86_64-linux --output "$RUNNER_TEMP/ghsync-bin/ghsync"
+          chmod +x "$RUNNER_TEMP/ghsync-bin/ghsync"
           echo "$RUNNER_TEMP/ghsync-bin" >> "$GITHUB_PATH"
       - name: Audit targets (read only)
         id: audit

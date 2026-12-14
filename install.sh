@@ -14,8 +14,8 @@ main() {
     *) fail "unsupported architecture: $arch" ;;
   esac
   case "$os" in
-    Darwin) target="$arch-apple-darwin" ;;
-    Linux)  target="$arch-unknown-linux-gnu" ;;
+    Darwin) target="$arch-darwin" ;;
+    Linux)  target="$arch-linux" ;;
     *) fail "unsupported OS: $os; see $releases for manual downloads" ;;
   esac
 
@@ -26,25 +26,14 @@ main() {
     version=${latest##*/}
   fi
   [[ $version =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || fail "invalid release tag: $version"
-  asset="ghsync-$version-$target.tar.gz"
+  asset="ghsync-$target"
   dest=${INSTALL_DIR:-$HOME/.local/bin}
-  # Resolve relative paths before working in the temporary download directory.
-  [[ $dest == /* ]] || dest="$PWD/$dest"
-  work=$(mktemp -d)
-  trap 'rm -rf -- "$work"' EXIT
-  cd "$work"
+  payload=$(mktemp)
+  trap 'rm -f -- "$payload"' EXIT
   printf 'Downloading %s...\n' "$asset"
-  curl --proto '=https' --proto-redir '=https' -fsSL "$releases/download/$version/SHA256SUMS" -o SHA256SUMS
-  awk -v file="$asset" '$2 == file {print; count++} END {exit count != 1}' SHA256SUMS > checksum || fail "missing or ambiguous checksum for $asset"
-  curl --proto '=https' --proto-redir '=https' -fsSL "$releases/download/$version/$asset" -o "$asset"
-  if command -v sha256sum >/dev/null; then
-    sha256sum -c checksum
-  else
-    shasum -a 256 -c checksum
-  fi
-  tar -xzOf "$asset" ghsync > payload
+  curl --proto '=https' --proto-redir '=https' -fsSL "$releases/download/$version/$asset" -o "$payload"
   mkdir -p "$dest"
-  install -m 755 payload "$dest/ghsync"
+  install -m 755 "$payload" "$dest/ghsync"
   printf 'Installed ghsync %s to %s/ghsync\n' "$version" "$dest"
   case ":$PATH:" in *":$dest:"*) ;; *) printf 'Add %s to PATH to run ghsync.\n' "$dest" ;; esac
 }
