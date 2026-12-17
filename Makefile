@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := check
-.PHONY: fmt fmt-check lint typecheck test build check install
+.PHONY: fmt fmt-check lint typecheck test build check install hooks
 
 fmt:
 	cargo fmt --all
@@ -23,3 +23,6 @@ check: fmt-check lint test
 
 install:
 	cargo install --path . --locked
+
+hooks:
+	@bash -o pipefail -c 'curl -fsSL https://raw.githubusercontent.com/dougmaitelli/gh-actions/latest/install-hooks.sh | sh -s -- "make fmt-check lint"'

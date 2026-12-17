@@ -105,7 +105,9 @@ For automated checks, see the [scheduled audit workflow](examples/scheduled-audi
 
 ## Development
 
-Use [Conventional Commits](https://github.com/dougmaitelli/gh-actions#check-commits-and-pr-titles) for PR titles and direct commits to `master`. Mark breaking changes with `!` before the colon in the PR title. With Git, Node.js, Make and Rust installed, run `./setup-hooks.sh` to install or refresh commit checks alongside formatting and Clippy.
+Use [Conventional Commits](https://github.com/dougmaitelli/gh-actions#check-commits-and-pr-titles) for PR titles and direct commits to `master`. Mark breaking changes with `!` before the colon in the PR title.
+
+Run `make hooks` to install or refresh the [shared Git hooks](https://github.com/dougmaitelli/gh-actions#install-local-hooks), including if you previously ran `./setup-hooks.sh`. Pushes also run `make fmt-check lint` to check Rust formatting and Clippy.
 
 For manual releases, update `Cargo.toml` and `Cargo.lock` and push a matching `vMAJOR.MINOR.PATCH` tag. Automated patch builds use the tag version without changing `master`, so check the latest published tag before choosing a new version.
 

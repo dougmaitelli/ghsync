@@ -1,4 +1,0 @@
-#!/bin/sh
-set -eu
-"$(git rev-parse --absolute-git-dir)/gh-actions/latest/hooks/pre-push" "$@"
-exec make fmt-check lint
