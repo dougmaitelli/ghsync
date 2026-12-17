@@ -124,6 +124,7 @@ fn publishes_once_revises_same_pr_then_converges_after_merge() {
                     assert!(!open, "duplicate pull request");
                     assert_eq!(body["base"], "main");
                     assert_eq!(body["head"], BRANCH);
+                    assert_eq!(body["title"], "chore: reconcile repository funding");
                     open = true;
                     Some(pr(head.unwrap()))
                 }

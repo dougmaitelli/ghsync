@@ -3,6 +3,12 @@ name: Release
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      release_sha:
+        description: Publish a version tag only if it points to this full commit SHA. Leave blank to validate.
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -19,9 +25,15 @@ jobs:
       contents: read
       pull-requests: read
     uses: ./.github/workflows/ci.yml
+    with:
+      release_sha: ${{ inputs.release_sha }}
 
   create-release:
     needs: validate
+    if: >-
+      github.ref_type == 'tag' &&
+      (github.event_name == 'push' ||
+       (github.event_name == 'workflow_dispatch' && inputs.release_sha == github.sha))
     name: Create Release
     runs-on: ubuntu-latest
     permissions:
@@ -31,13 +43,6 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-
-      - name: Check release version
-        env:
-          TAG: ${{ github.ref_name }}
-        run: |
-          version=$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "ghsync") | .version')
-          [[ "$TAG" == "v$version" && "$TAG" != *+* ]]
 
       - uses: orhun/git-cliff-action@v4
         id: cliff
@@ -79,6 +84,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: release-${{ matrix.target }}
+      - name: Prepare release version
+        run: node .github/prepare-release.mjs
       - name: Build release binary
         run: cargo build --locked --release --target ${{ matrix.target }}
       - name: Upload binary as release asset
@@ -110,6 +117,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: release-aarch64-unknown-linux-gnu
+      - name: Prepare release version
+        run: node .github/prepare-release.mjs
       - name: Build release binary
         run: cross build --locked --release --target aarch64-unknown-linux-gnu
       - name: Upload binary as release asset

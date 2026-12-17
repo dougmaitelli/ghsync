@@ -98,6 +98,6 @@ pub(super) fn execute(api: &Api, repo: &str, plan: &Plan) -> Result<Option<Strin
         }
     };
     check_refs(api, repo, plan, Some(&proposal_head), None)?;
-    let created = api.send("POST", &format!("{root}/pulls"), &json!({"head":BRANCH,"base":plan.base,"title":"Reconcile repository funding","body":format!("{MARKER}\nUpdate `{FILE}` to the managed funding policy.")}))?;
+    let created = api.send("POST", &format!("{root}/pulls"), &json!({"head":BRANCH,"base":plan.base,"title":"chore: reconcile repository funding","body":format!("{MARKER}\nUpdate `{FILE}` to the managed funding policy.")}))?;
     Ok(Some(url(repo, number(&created)?)))
 }

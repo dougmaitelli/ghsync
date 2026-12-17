@@ -102,3 +102,11 @@ exceptions:
 A known blocker anywhere stops the batch before writes. A failure during apply stops subsequent writes; there is no cross-repository transaction or automatic rollback. Inspect the report (including unattempted repositories), resolve the blocker, and plan again. If rate limited, respect GitHub's retry/reset time before retrying. A non-mutating preview cannot prove every write permission or predict concurrent edits on GitHub.
 
 For automated checks, see the [scheduled audit workflow](examples/scheduled-audit.yml).
+
+## Development
+
+Use [Conventional Commits](https://github.com/dougmaitelli/gh-actions#check-commits-and-pr-titles) for PR titles and direct commits to `master`. Mark breaking changes with `!` before the colon in the PR title. With Git, Node.js, Make and Rust installed, run `./setup-hooks.sh` to install or refresh commit checks alongside formatting and Clippy.
+
+For manual releases, update `Cargo.toml` and `Cargo.lock` and push a matching `vMAJOR.MINOR.PATCH` tag. Automated patch builds use the tag version without changing `master`, so check the latest published tag before choosing a new version.
+
+See the [monthly dependency release guide](https://github.com/dougmaitelli/gh-actions#schedule-monthly-patch-releases) for release criteria, previews, and recovery.
